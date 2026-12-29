@@ -2,6 +2,10 @@ package com.bassam.app
 
 import android.content.Context
 import android.content.Intent
+import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -12,6 +16,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +36,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -40,6 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Image
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -55,6 +64,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -62,6 +72,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -93,6 +105,7 @@ private enum class ThemeChoice(
 }
 
 private data class ChatMessage(val role: String, val text: String)
+private data class InstalledApp(val name: String, val packageName: String)
 
 private data class ChatSettings(
     val endpoint: String = "",
@@ -193,6 +206,8 @@ private fun ChatScreen(
     var showSettings by remember { mutableStateOf(false) }
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
+    var showAppsScreen by remember { mutableStateOf(false) }
+    var installedApps by remember { mutableStateOf(emptyList<InstalledApp>()) }
     var infoDialog by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -256,7 +271,10 @@ private fun ChatScreen(
                                 DrawerAction.Colors -> showThemePicker = true
                                 DrawerAction.ShareText -> shareConversation(context, messages)
                                 DrawerAction.ShareFile -> shareFilePicker.launch(arrayOf("*/*"))
-                                DrawerAction.Apps -> shareConversation(context, messages)
+                                DrawerAction.Apps -> {
+                                    installedApps = loadInstalledApps(context)
+                                    showAppsScreen = true
+                                }
                                 DrawerAction.Updates -> infoDialog =
                                     "سيتم تفعيل التحديثات بعد نشر التطبيق في متجر أو إعداد خادم تحديثات."
                             }
@@ -268,6 +286,26 @@ private fun ChatScreen(
         }
     ) {
     Surface(modifier = Modifier.fillMaxSize(), color = themeChoice.background) {
+        if (showAppsScreen) {
+            AppsScreen(
+                apps = installedApps,
+                themeChoice = themeChoice,
+                onBack = { showAppsScreen = false },
+                onRefresh = { installedApps = loadInstalledApps(context) },
+                onOpenApp = { app ->
+                    val launchIntent = context.packageManager.getLaunchIntentForPackage(app.packageName)
+                    if (launchIntent == null) {
+                        infoDialog = "تعذر فتح ${app.name}."
+                    } else {
+                        try {
+                            context.startActivity(launchIntent)
+                        } catch (_: ActivityNotFoundException) {
+                            infoDialog = "التطبيق ${app.name} غير متاح حاليًا."
+                        }
+                    }
+                }
+            )
+        } else {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -400,6 +438,7 @@ private fun ChatScreen(
                 }
             }
         }
+    }
     }
 
     if (showSettings) {
@@ -534,7 +573,126 @@ private enum class DrawerAction(val title: String) {
         Colors("تغيير ألوان التطبيق"),
         ShareText("مشاركة محادثة أو كود"),
         ShareFile("إرسال ملف"),
-        Apps("مشاركة مع تطبيق آخر")
+        Apps("تطبيقاتي وفتح التطبيقات")
+}
+
+@Composable
+private fun AppsScreen(
+    apps: List<InstalledApp>,
+    themeChoice: ThemeChoice,
+    onBack: () -> Unit,
+    onRefresh: () -> Unit,
+    onOpenApp: (InstalledApp) -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onBack) { Text("رجوع") }
+                Text("تطبيقاتي", color = Color.White, fontSize = 22.sp)
+            }
+            TextButton(onClick = onRefresh) { Text("تحديث") }
+        }
+        Text(
+            "افتح تطبيقات الهاتف من داخل BASSAM AI.",
+            color = Color(0xFFAFBBD0),
+            fontSize = 14.sp,
+            modifier = Modifier.padding(vertical = 12.dp)
+        )
+        if (apps.isEmpty()) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Text("لم يتم العثور على تطبيقات قابلة للفتح.", color = Color(0xFFAFBBD0))
+            }
+        } else {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(minSize = 104.dp),
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 16.dp)
+            ) {
+                items(apps, key = { it.packageName }) { app ->
+                    AppTile(app, themeChoice, onClick = { onOpenApp(app) })
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppTile(
+    app: InstalledApp,
+    themeChoice: ThemeChoice,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val icon by produceState<ImageBitmap?>(initialValue = null, key1 = app.packageName) {
+        value = withContext(Dispatchers.IO) { loadAppIcon(context, app.packageName) }
+    }
+    Surface(
+        modifier = Modifier.fillMaxWidth().padding(5.dp).clickable(onClick = onClick),
+        color = themeChoice.panel,
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            if (icon != null) {
+                Image(
+                    bitmap = icon,
+                    contentDescription = app.name,
+                    modifier = Modifier.size(44.dp)
+                )
+            } else {
+                Box(
+                    modifier = Modifier.size(44.dp).background(themeChoice.userBubble, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(app.name.take(1), color = Color.White, fontSize = 20.sp)
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(
+                text = app.name,
+                color = Color.White,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                maxLines = 2
+            )
+        }
+    }
+}
+
+@Suppress("DEPRECATION")
+private fun loadInstalledApps(context: Context): List<InstalledApp> {
+    val packageManager = context.packageManager
+    val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+    return packageManager.queryIntentActivities(launcherIntent, 0)
+        .mapNotNull { result ->
+            val packageName = result.activityInfo?.packageName ?: return@mapNotNull null
+            if (packageName == context.packageName) return@mapNotNull null
+            InstalledApp(result.loadLabel(packageManager).toString(), packageName)
+        }
+        .distinctBy { it.packageName }
+        .sortedBy { it.name.lowercase() }
+}
+
+private fun loadAppIcon(context: Context, packageName: String): ImageBitmap? {
+    val icon = try {
+        context.packageManager.getApplicationIcon(packageName)
+    } catch (_: PackageManager.NameNotFoundException) {
+        return null
+    }
+    val width = icon.intrinsicWidth.coerceAtLeast(1)
+    val height = icon.intrinsicHeight.coerceAtLeast(1)
+    val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+    icon.setBounds(0, 0, width, height)
+    icon.draw(Canvas(bitmap))
+    return bitmap.asImageBitmap()
 }
 
 @Composable

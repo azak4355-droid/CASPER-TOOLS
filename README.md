@@ -7,8 +7,8 @@ An Arabic-first Android chat prototype built with Kotlin and Jetpack Compose.
 - Arabic, right-to-left chat interface with loading and connection-error states.
 - Conversation history saved locally on the device, with a confirmation before clearing it.
 - Configurable model name and HTTPS endpoint for an OpenAI Chat Completions-compatible server.
-- A navigation drawer for connection settings, network status, model-file selection, color themes, updates, phone/email linking, and app sharing.
-- Local theme selection, Android's system share sheet for conversation/code and files, and Android's document picker.
+- A navigation drawer for connection settings, network status, model-file selection, color themes, updates, phone/email linking, and app access.
+- An in-app app shelf that lists launchable apps visible to Android and opens them, plus Android's system share sheet for conversations/code/files and a document picker.
 - Android internet and network-state permissions and a launcher activity.
 
 Phone pairing, email sign-in, app updates, multi-user messaging, and shared workspaces are clearly marked as not configured: those require a service/backend, identity setup, or store distribution. Model files can be selected in this prototype, but loading/running one on-device requires choosing and integrating a supported inference runtime.
