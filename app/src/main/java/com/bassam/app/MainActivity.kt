@@ -48,7 +48,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.Image
+import androidx.compose.foundation.Image
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -510,6 +510,7 @@ private fun ChatScreen(
             }
         )
     }
+}
 }
 
 @Composable
