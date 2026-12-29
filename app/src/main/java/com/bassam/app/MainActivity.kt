@@ -642,9 +642,10 @@ private fun AppTile(
             modifier = Modifier.padding(horizontal = 8.dp, vertical = 14.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (icon != null) {
+            val appIcon = icon
+            if (appIcon != null) {
                 Image(
-                    bitmap = icon,
+                    bitmap = appIcon,
                     contentDescription = app.name,
                     modifier = Modifier.size(44.dp)
                 )
