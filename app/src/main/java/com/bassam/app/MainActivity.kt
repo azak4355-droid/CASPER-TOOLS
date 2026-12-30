@@ -242,6 +242,7 @@ private fun ChatScreen(
     var petState by remember { mutableStateOf(PetState()) }
     var petSpeech by remember { mutableStateOf("مرحبًا! أنا كسبر، رفيقك الذكي.") }
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val textToSpeech = remember(context) { TextToSpeech(context, null) }
     androidx.compose.runtime.DisposableEffect(Unit) {
         onDispose { textToSpeech.shutdown() }
@@ -292,7 +293,6 @@ private fun ChatScreen(
     }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val listState = rememberLazyListState()
-    val scope = rememberCoroutineScope()
     val modelPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             val permissionSaved = try {
