@@ -1,6 +1,7 @@
 package com.bassam.app
 
 import android.content.Context
+import android.Manifest
 import android.content.Intent
 import android.content.ActivityNotFoundException
 import android.content.pm.PackageManager
@@ -11,6 +12,8 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.speech.RecognizerIntent
+import android.speech.tts.TextToSpeech
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -39,6 +42,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -49,6 +53,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.IconButton
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.ModalNavigationDrawer
@@ -73,7 +78,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.ImeAction
@@ -91,6 +100,13 @@ import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
 import java.net.URL
+import java.util.Locale
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 private enum class ThemeChoice(
     val title: String,
     val accent: Color,
@@ -106,6 +122,20 @@ private enum class ThemeChoice(
 
 private data class ChatMessage(val role: String, val text: String)
 private data class InstalledApp(val name: String, val packageName: String)
+
+private enum class PetMood(val title: String) {
+    Happy("سعيد"),
+    Curious("فضولي"),
+    Sleepy("نعسان"),
+    Excited("متحمس")
+}
+
+private data class PetState(
+    val happiness: Int = 82,
+    val hunger: Int = 68,
+    val energy: Int = 74,
+    val mood: PetMood = PetMood.Curious
+)
 
 private data class ChatSettings(
     val endpoint: String = "",
@@ -143,7 +173,6 @@ class MainActivity : ComponentActivity() {
             )
         }
     }
-}
 
 @Composable
 private fun BassamApp(
@@ -207,9 +236,60 @@ private fun ChatScreen(
     var showClearConfirmation by remember { mutableStateOf(false) }
     var showThemePicker by remember { mutableStateOf(false) }
     var showAppsScreen by remember { mutableStateOf(false) }
+    var showPetScreen by remember { mutableStateOf(false) }
     var installedApps by remember { mutableStateOf(emptyList<InstalledApp>()) }
     var infoDialog by remember { mutableStateOf<String?>(null) }
+    var petState by remember { mutableStateOf(PetState()) }
+    var petSpeech by remember { mutableStateOf("مرحبًا! أنا كسبر، رفيقك الذكي.") }
     val context = LocalContext.current
+    val textToSpeech = remember(context) { TextToSpeech(context, null) }
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose { textToSpeech.shutdown() }
+    }
+    val speechLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        val spokenText = matches?.firstOrNull()?.trim()
+        if (!spokenText.isNullOrBlank()) {
+            petSpeech = spokenText
+            textToSpeech.language = Locale("ar")
+            textToSpeech.speak(spokenText, TextToSpeech.QUEUE_FLUSH, null, "pet-repeat")
+            submitMessage(
+                spokenText,
+                messages,
+                settings,
+                isSending,
+                onDraft = { draft = it },
+                onMessages = { updated ->
+                    messages = updated
+                    saveMessages(updated)
+                },
+                onSending = { isSending = it },
+                onError = { error = it },
+                scope = scope,
+                onAssistantText = { reply ->
+                    petSpeech = reply
+                    textToSpeech.language = Locale("ar")
+                    textToSpeech.speak(reply, TextToSpeech.QUEUE_FLUSH, null, "pet-ai")
+                }
+            )
+        }
+    }
+    val recordAudioPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar")
+                putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث مع كسبر...")
+            }
+            speechLauncher.launch(intent)
+        } else {
+            infoDialog = "لتفعيل صوت كسبر، اسمح للتطبيق باستخدام الميكروفون."
+        }
+    }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -259,6 +339,7 @@ private fun ChatScreen(
                         onClick = {
                             scope.launch { drawerState.close() }
                             when (action) {
+                                DrawerAction.Pet -> showPetScreen = true
                                 DrawerAction.Connection -> showSettings = true
                                 DrawerAction.ModelFile -> modelPicker.launch(arrayOf("*/*"))
                                 DrawerAction.Internet -> infoDialog =
@@ -302,6 +383,33 @@ private fun ChatScreen(
                         } catch (_: ActivityNotFoundException) {
                             infoDialog = "التطبيق ${app.name} غير متاح حاليًا."
                         }
+                    }
+                }
+            )
+        } else if (showPetScreen) {
+            PetWorldScreen(
+                petState = petState,
+                petSpeech = petSpeech,
+                themeChoice = themeChoice,
+                onBack = { showPetScreen = false },
+                onPetChange = { petState = it },
+                onSpeak = { text ->
+                    petSpeech = text
+                    textToSpeech.language = Locale("ar")
+                    textToSpeech.speak(text, TextToSpeech.QUEUE_FLUSH, null, "pet-manual")
+                },
+                onListen = {
+                    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) ==
+                        android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar")
+                            putExtra(RecognizerIntent.EXTRA_PROMPT, "تحدث مع كسبر...")
+                        }
+                        speechLauncher.launch(intent)
+                    } else {
+                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
                 }
             )
@@ -565,6 +673,7 @@ private fun MessageBubble(message: ChatMessage, themeChoice: ThemeChoice) {
 }
 
 private enum class DrawerAction(val title: String) {
+        Pet("كسبر - الروبوت الذكي"),
         Connection("إعدادات الاتصال والنموذج"),
         Updates("التحديثات"),
         Internet("حالة الإنترنت"),
@@ -575,6 +684,310 @@ private enum class DrawerAction(val title: String) {
         ShareText("مشاركة محادثة أو كود"),
         ShareFile("إرسال ملف"),
         Apps("تطبيقاتي وفتح التطبيقات")
+}
+
+@Composable
+private fun PetWorldScreen(
+    petState: PetState,
+    petSpeech: String,
+    themeChoice: ThemeChoice,
+    onBack: () -> Unit,
+    onPetChange: (PetState) -> Unit,
+    onSpeak: (String) -> Unit,
+    onListen: () -> Unit
+) {
+    var actionMessage by remember(petState) {
+        mutableStateOf(
+            when (petState.mood) {
+                PetMood.Happy -> "أنا سعيد جدًا وأفهمك!"
+                PetMood.Curious -> "ماذا تريد أن نستكشف؟"
+                PetMood.Sleepy -> "حان وقت الطاقة الهادئة..."
+                PetMood.Excited -> "لنبدأ مغامرة جديدة!"
+            }
+        )
+    }
+    var tapPulse by remember { mutableStateOf(0f) }
+    val transition = rememberInfiniteTransition(label = "pet-motion")
+    val bounce by transition.animateFloat(
+        initialValue = -8f,
+        targetValue = 8f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1150, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pet-bounce"
+    )
+    val glow by transition.animateFloat(
+        initialValue = 0.55f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 900, easing = LinearEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "pet-glow"
+    )
+
+    fun changePet(nextMood: PetMood, happinessDelta: Int = 0, hungerDelta: Int = 0, energyDelta: Int = 0) {
+        onPetChange(
+            PetState(
+                happiness = (petState.happiness + happinessDelta).coerceIn(0, 100),
+                hunger = (petState.hunger + hungerDelta).coerceIn(0, 100),
+                energy = (petState.energy + energyDelta).coerceIn(0, 100),
+                mood = nextMood
+            )
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(WindowInsets.statusBars.asPaddingValues())
+            .padding(horizontal = 12.dp, vertical = 8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            TextButton(onClick = onBack) { Text("رجوع") }
+            Column(horizontalAlignment = Alignment.End) {
+                Text("كسبر", color = Color.White, fontSize = 22.sp)
+                Text(
+                    "المزاج: ${petState.mood.title}",
+                    color = themeChoice.accent,
+                    fontSize = 12.sp
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(top = 4.dp)
+        ) {
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { offset ->
+                            tapPulse = 1f
+                            actionMessage = "أحسست بلمسك — هذه لفتة جميلة!"
+                            changePet(PetMood.Happy, happinessDelta = 3)
+                            onSpeak(actionMessage)
+                        }
+                    }
+            ) {
+                val w = size.width
+                val h = size.height
+
+                drawRect(
+                    color = Color(0xFF10243A),
+                    size = size
+                )
+                drawRect(
+                    color = Color(0xFF173650),
+                    topLeft = Offset(0f, h * 0.68f),
+                    size = Size(w, h * 0.32f)
+                )
+                drawCircle(
+                    color = Color(0xFF9DC8FF).copy(alpha = glow * 0.18f),
+                    radius = w * 0.22f,
+                    center = Offset(w * 0.5f, h * 0.34f)
+                )
+
+                for (index in 0 until 5) {
+                    val starX = w * (0.12f + index * 0.19f)
+                    val starY = h * (0.09f + (index % 2) * 0.13f)
+                    drawCircle(
+                        color = Color(0xFFFFF8C9).copy(alpha = 0.55f + glow * 0.35f),
+                        radius = 3.dp.toPx(),
+                        center = Offset(starX, starY)
+                    )
+                }
+
+                val cx = w * 0.5f
+                val groundY = h * 0.72f
+                val bodyY = groundY - 130.dp.toPx() + bounce
+
+                drawOval(
+                    color = Color.Black.copy(alpha = 0.30f),
+                    topLeft = Offset(cx - 82.dp.toPx(), groundY - 5.dp.toPx()),
+                    size = Size(164.dp.toPx(), 30.dp.toPx())
+                )
+                drawRoundRect(
+                    color = Color(0xFF3A4B64),
+                    topLeft = Offset(cx - 78.dp.toPx(), bodyY + 72.dp.toPx()),
+                    size = Size(156.dp.toPx(), 118.dp.toPx()),
+                    cornerRadius = CornerRadius(38.dp.toPx(), 38.dp.toPx())
+                )
+                drawRoundRect(
+                    color = Color(0xFF7AA7FF),
+                    topLeft = Offset(cx - 52.dp.toPx(), bodyY + 92.dp.toPx()),
+                    size = Size(104.dp.toPx(), 78.dp.toPx()),
+                    cornerRadius = CornerRadius(28.dp.toPx(), 28.dp.toPx())
+                )
+                drawRoundRect(
+                    color = Color(0xFF5E718F),
+                    topLeft = Offset(cx - 72.dp.toPx(), bodyY - 18.dp.toPx()),
+                    size = Size(144.dp.toPx(), 112.dp.toPx()),
+                    cornerRadius = CornerRadius(42.dp.toPx(), 42.dp.toPx())
+                )
+                drawRoundRect(
+                    color = Color(0xFFAFCBFA),
+                    topLeft = Offset(cx - 54.dp.toPx(), bodyY),
+                    size = Size(108.dp.toPx(), 76.dp.toPx()),
+                    cornerRadius = CornerRadius(30.dp.toPx(), 30.dp.toPx())
+                )
+
+                val eyeY = bodyY + 31.dp.toPx()
+                val eyeOffset = if (petState.mood == PetMood.Sleepy) 5.dp.toPx() else 0f
+                drawCircle(
+                    color = Color(0xFF07111F),
+                    radius = 9.dp.toPx(),
+                    center = Offset(cx - 24.dp.toPx(), eyeY)
+                )
+                drawCircle(
+                    color = Color(0xFF07111F),
+                    radius = 9.dp.toPx(),
+                    center = Offset(cx + 24.dp.toPx(), eyeY)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 3.dp.toPx(),
+                    center = Offset(cx - 21.dp.toPx(), eyeY - eyeOffset)
+                )
+                drawCircle(
+                    color = Color.White,
+                    radius = 3.dp.toPx(),
+                    center = Offset(cx + 27.dp.toPx(), eyeY - eyeOffset)
+                )
+
+                drawCircle(
+                    color = when (petState.mood) {
+                        PetMood.Happy -> Color(0xFF75D6A0)
+                        PetMood.Excited -> Color(0xFFFFB36B)
+                        PetMood.Sleepy -> Color(0xFFAFBBD0)
+                        PetMood.Curious -> themeChoice.accent
+                    },
+                    radius = 7.dp.toPx(),
+                    center = Offset(cx, bodyY + 56.dp.toPx())
+                )
+
+                drawRoundRect(
+                    color = Color(0xFF263D65),
+                    topLeft = Offset(cx - 96.dp.toPx(), groundY - 6.dp.toPx()),
+                    size = Size(192.dp.toPx(), 16.dp.toPx()),
+                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                )
+            }
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .padding(top = 12.dp),
+                color = Color(0xF0202D44),
+                shape = RoundedCornerShape(18.dp)
+            ) {
+                Text(
+                    text = actionMessage,
+                    color = Color.White,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
+                    fontSize = 14.sp
+                )
+            }
+        }
+
+        PetStatusBar("السعادة", petState.happiness, themeChoice.accent)
+        PetStatusBar("الشبع", petState.hunger, Color(0xFFFFB36B))
+        PetStatusBar("الطاقة", petState.energy, Color(0xFF75D6A0))
+
+        Surface(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            color = Color(0xF0192233),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Text(
+                text = petSpeech,
+                color = Color.White,
+                modifier = Modifier.padding(12.dp),
+                maxLines = 3,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            PetActionButton(
+                text = "طعام",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    actionMessage = "شكرا! أشعر أن طاقتي تعود."
+                    changePet(PetMood.Happy, happinessDelta = 4, hungerDelta = 12, energyDelta = 3)
+                    onSpeak(actionMessage)
+                }
+            )
+            PetActionButton(
+                text = "لعب",
+                modifier = Modifier.weight(1f),
+                onClick = {
+                    actionMessage = "لنلعب! هذه هي الحركة المفضلة لدي."
+                    changePet(PetMood.Excited, happinessDelta = 10, hungerDelta = -3, energyDelta = -6)
+                    onSpeak(actionMessage)
+                }
+            )
+            PetActionButton(
+                text = "استمع",
+                modifier = Modifier.weight(1f),
+                onClick = onListen
+            )
+            PetActionButton(
+                text = "كرر",
+                modifier = Modifier.weight(1f),
+                onClick = { onSpeak(petSpeech) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PetStatusBar(label: String, value: Int, color: Color) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(label, color = Color(0xFFD8E2F2), modifier = Modifier.width(62.dp), fontSize = 12.sp)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(8.dp)
+                .background(Color(0xFF29374C), RoundedCornerShape(4.dp))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(value / 100f)
+                    .height(8.dp)
+                    .background(color, RoundedCornerShape(4.dp))
+            )
+        }
+        Text("$value%", color = Color.White, modifier = Modifier.width(42.dp), fontSize = 11.sp, textAlign = TextAlign.End)
+    }
+}
+
+@Composable
+private fun PetActionButton(text: String, modifier: Modifier, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        modifier = modifier.height(46.dp),
+        shape = RoundedCornerShape(14.dp),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp)
+    ) {
+        Text(text, fontSize = 12.sp)
+    }
 }
 
 @Composable
@@ -815,7 +1228,8 @@ private fun submitMessage(
     onMessages: (List<ChatMessage>) -> Unit,
     onSending: (Boolean) -> Unit,
     onError: (String?) -> Unit,
-    scope: kotlinx.coroutines.CoroutineScope
+    scope: kotlinx.coroutines.CoroutineScope,
+    onAssistantText: (String) -> Unit = {}
 ) {
     val text = draft.trim()
     if (text.isEmpty() || isSending) return
@@ -834,6 +1248,7 @@ private fun submitMessage(
         try {
             val reply = withContext(Dispatchers.IO) { requestAssistantReply(updated, settings) }
             onMessages(updated + ChatMessage("assistant", reply))
+            onAssistantText(reply)
         } catch (exception: IOException) {
             onError(exception.message ?: "تعذر الاتصال بالخادم. تحقق من الرابط والاتصال بالإنترنت.")
         } catch (exception: org.json.JSONException) {
