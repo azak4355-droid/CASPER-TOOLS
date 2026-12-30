@@ -10,6 +10,7 @@ An Arabic-first Android chat prototype built with Kotlin and Jetpack Compose.
 - A navigation drawer for connection settings, network status, model-file selection, color themes, updates, phone/email linking, and app access.
 - An in-app app shelf that lists launchable apps visible to Android and opens them, plus Android's system share sheet for conversations/code/files and a document picker.
 - An original robot-pet world named **Kasbar** with animated depth-style artwork, touch reactions, mood and energy bars, feeding/play actions, voice repetition, and speech-to-AI chat.
+- Photo and video attachments in chat, microphone-only speech recognition, configurable model-download URL, and downloaded GGUF files saved to Android Downloads. Runtime permissions are requested only for microphone and selected media access.
 - Android internet and network-state permissions and a launcher activity.
 
 Phone pairing, email sign-in, app updates, multi-user messaging, and shared workspaces are clearly marked as not configured: those require a service/backend, identity setup, or store distribution. Model files can be selected in this prototype, but loading/running one on-device requires choosing and integrating a supported inference runtime.

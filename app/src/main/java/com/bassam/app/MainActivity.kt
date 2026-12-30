@@ -10,6 +10,11 @@ import android.graphics.Canvas
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
+import android.app.DownloadManager
+import android.graphics.BitmapFactory
+import android.os.Environment
+import android.os.Build
+import android.util.Base64
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.speech.RecognizerIntent
@@ -36,7 +41,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -139,7 +146,14 @@ private data class PetState(
 
 private data class ChatSettings(
     val endpoint: String = "",
-    val model: String = ""
+    val model: String = "",
+    val modelUrl: String = ""
+)
+
+private data class ChatAttachment(
+    val uri: Uri,
+    val name: String,
+    val mimeType: String
 )
 
 class MainActivity : ComponentActivity() {
@@ -161,13 +175,15 @@ class MainActivity : ComponentActivity() {
                 loadSettings = {
                     ChatSettings(
                         endpoint = preferences.getString("endpoint", "").orEmpty(),
-                        model = preferences.getString("model", "").orEmpty()
+                        model = preferences.getString("model", "").orEmpty(),
+                        modelUrl = preferences.getString("model_url", "").orEmpty()
                     )
                 },
                 saveSettings = { settings ->
                     preferences.edit()
                         .putString("endpoint", settings.endpoint)
                         .putString("model", settings.model)
+                        .putString("model_url", settings.modelUrl)
                         .apply()
                 }
             )
@@ -238,6 +254,7 @@ private fun ChatScreen(
     var showThemePicker by remember { mutableStateOf(false) }
     var showAppsScreen by remember { mutableStateOf(false) }
     var showPetScreen by remember { mutableStateOf(false) }
+    var attachments by remember { mutableStateOf(emptyList<ChatAttachment>()) }
     var installedApps by remember { mutableStateOf(emptyList<InstalledApp>()) }
     var infoDialog by remember { mutableStateOf<String?>(null) }
     var petState by remember { mutableStateOf(PetState()) }
@@ -270,6 +287,8 @@ private fun ChatScreen(
                 onSending = { isSending = it },
                 onError = { error = it },
                 scope = scope,
+                context = context,
+                attachments = attachments,
                 onAssistantText = { reply ->
                     petSpeech = reply
                     textToSpeech.language = Locale("ar")
@@ -314,6 +333,29 @@ private fun ChatScreen(
     val shareFilePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) shareFile(context, uri)
     }
+    val mediaPicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        val picked = uris.mapNotNull { uri ->
+            val mime = context.contentResolver.getType(uri) ?: "*/*"
+            if (!mime.startsWith("image/") && !mime.startsWith("video/")) null
+            else ChatAttachment(
+                uri = uri,
+                name = getDisplayName(context, uri),
+                mimeType = mime
+            )
+        }
+        attachments = (attachments + picked).distinctBy { it.uri }
+    }
+    val mediaPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        if (granted.values.any { it }) {
+            mediaPicker.launch(arrayOf("image/*", "video/*"))
+        } else {
+            infoDialog = "إذن عرض الصور والفيديو ليس متاحًا؛ يمكنك اختيار مرفقات أخرى من تطبيق الملفات."
+        }
+    }
 
     LaunchedEffect(messages.size, isSending) {
         val lastIndex = messages.lastIndex + if (isSending) 1 else 0
@@ -353,6 +395,20 @@ private fun ChatScreen(
                                 DrawerAction.Colors -> showThemePicker = true
                                 DrawerAction.ShareText -> shareConversation(context, messages)
                                 DrawerAction.ShareFile -> shareFilePicker.launch(arrayOf("*/*"))
+                                DrawerAction.Media -> {
+                                    val permissions = if (Build.VERSION.SDK_INT >= 33)
+                                        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+                                    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                                    val allGranted = permissions.all {
+                                        context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+                                    }
+                                    if (allGranted) mediaPicker.launch(arrayOf("image/*", "video/*"))
+                                    else mediaPermissionLauncher.launch(permissions)
+                                }
+                                DrawerAction.DownloadModel ->
+                                    downloadModel(context, settings.modelUrl)
+                                        ?.let { infoDialog = "بدأ تنزيل النموذج إلى مجلد التنزيلات." }
+                                        ?: run { infoDialog = "أدخل رابط تحميل صحيحًا في إعدادات النموذج." }
                                 DrawerAction.Apps -> {
                                     installedApps = loadInstalledApps(context)
                                     showAppsScreen = true
@@ -504,10 +560,42 @@ private fun ChatScreen(
                 )
             }
 
+            if (attachments.isNotEmpty()) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(attachments, key = { it.uri.toString() }) { attachment ->
+                        AttachmentChip(
+                            attachment = attachment,
+                            onRemove = {
+                                attachments = attachments.filterNot { it.uri == attachment.uri }
+                            }
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.Bottom
             ) {
+                TextButton(
+                    onClick = {
+                        val permissions = if (Build.VERSION.SDK_INT >= 33)
+                            arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+                        else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        val allGranted = permissions.all {
+                            context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+                        }
+                        if (allGranted) mediaPicker.launch(arrayOf("image/*", "video/*"))
+                        else mediaPermissionLauncher.launch(permissions)
+                    },
+                    modifier = Modifier.height(54.dp)
+                ) {
+                    Text("مرفق")
+                }
+                Spacer(Modifier.width(4.dp))
                 OutlinedTextField(
                     value = draft,
                     onValueChange = { draft = it },
@@ -523,8 +611,11 @@ private fun ChatScreen(
                             onMessages = { messages = it; saveMessages(it) },
                             onSending = { isSending = it },
                             onError = { error = it },
-                            scope = scope
+                            scope = scope,
+                            context = context,
+                            attachments = attachments
                         )
+                        attachments = emptyList()
                     })
                 )
                 Spacer(Modifier.width(8.dp))
@@ -536,8 +627,11 @@ private fun ChatScreen(
                             onMessages = { messages = it; saveMessages(it) },
                             onSending = { isSending = it },
                             onError = { error = it },
-                            scope = scope
+                            scope = scope,
+                            context = context,
+                            attachments = attachments
                         )
+                        attachments = emptyList()
                     },
                     enabled = draft.isNotBlank() && !isSending,
                     modifier = Modifier.height(54.dp),
@@ -676,6 +770,8 @@ private fun MessageBubble(message: ChatMessage, themeChoice: ThemeChoice) {
 private enum class DrawerAction(val title: String) {
         Pet("كسبر - الروبوت الذكي"),
         Connection("إعدادات الاتصال والنموذج"),
+        Media("صور وفيديو للدردشة"),
+        DownloadModel("تحميل نموذج ذكاء اصطناعي"),
         Updates("التحديثات"),
         Internet("حالة الإنترنت"),
         ModelFile("ملفات نماذج الذكاء الاصطناعي"),
@@ -685,6 +781,36 @@ private enum class DrawerAction(val title: String) {
         ShareText("مشاركة محادثة أو كود"),
         ShareFile("إرسال ملف"),
         Apps("تطبيقاتي وفتح التطبيقات")
+}
+
+@Composable
+private fun AttachmentChip(
+    attachment: ChatAttachment,
+    onRemove: () -> Unit
+) {
+    Surface(
+        color = Color(0xFF263D65),
+        shape = RoundedCornerShape(14.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = if (attachment.mimeType.startsWith("video/")) "فيديو · " else "صورة · ",
+                color = Color(0xFFAFBBD0),
+                fontSize = 11.sp
+            )
+            Text(
+                text = attachment.name,
+                color = Color.White,
+                maxLines = 1,
+                fontSize = 12.sp,
+                modifier = Modifier.widthIn(max = 150.dp)
+            )
+            TextButton(onClick = onRemove) { Text("×") }
+        }
+    }
 }
 
 @Composable
@@ -1119,6 +1245,7 @@ private fun SettingsDialog(
 ) {
     var endpoint by remember(current) { mutableStateOf(current.endpoint) }
     var model by remember(current) { mutableStateOf(current.model) }
+    var modelUrl by remember(current) { mutableStateOf(current.modelUrl) }
     var validationError by remember { mutableStateOf<String?>(null) }
 
     AlertDialog(
@@ -1147,6 +1274,14 @@ private fun SettingsDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                OutlinedTextField(
+                    value = modelUrl,
+                    onValueChange = { modelUrl = it },
+                    label = { Text("رابط تحميل النموذج") },
+                    placeholder = { Text("https://example.com/model.gguf") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
                 validationError?.let {
                     Text(it, color = Color(0xFFFF9A9A), fontSize = 12.sp)
                 }
@@ -1160,7 +1295,12 @@ private fun SettingsDialog(
                 } else if (cleanEndpoint.isNotEmpty() && model.isBlank()) {
                     validationError = "أدخل اسم النموذج."
                 } else {
-                    onSave(ChatSettings(cleanEndpoint, model.trim()))
+                    val cleanModelUrl = modelUrl.trim()
+                    if (cleanModelUrl.isNotEmpty() && !isSecureEndpoint(cleanModelUrl)) {
+                        validationError = "رابط تحميل النموذج يجب أن يستخدم HTTPS."
+                    } else {
+                        onSave(ChatSettings(cleanEndpoint, model.trim(), cleanModelUrl))
+                    }
                 }
             }) { Text("حفظ") }
         },
@@ -1220,6 +1360,44 @@ private fun shareFile(context: Context, uri: Uri) {
     context.startActivity(Intent.createChooser(sendIntent, "إرسال الملف"))
 }
 
+private fun encodeImageDataUrl(context: Context, attachment: ChatAttachment): String? {
+    return try {
+        context.contentResolver.openInputStream(attachment.uri)?.use { stream ->
+            val bytes = stream.readBytes().take(8 * 1024 * 1024).toByteArray()
+            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            "data:${attachment.mimeType};base64,$encoded"
+        }
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun downloadModel(context: Context, modelUrl: String): Long? {
+    val cleanUrl = modelUrl.trim()
+    if (cleanUrl.isBlank()) return null
+    val uri = Uri.parse(cleanUrl)
+    if (!uri.scheme.equals("https", ignoreCase = true) || uri.host.isNullOrBlank()) return null
+    val name = uri.lastPathSegment
+        ?.substringAfterLast('/')
+        ?.takeIf { it.isNotBlank() }
+        ?: "bassam-model.gguf"
+    val safeName = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val request = DownloadManager.Request(uri)
+        .setTitle("تنزيل $safeName")
+        .setDescription("تنزيل نموذج ذكاء اصطناعي إلى جهازك")
+        .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, safeName)
+        .setAllowedOverMetered(true)
+        .setAllowedOverRoaming(false)
+        .setMimeType("application/octet-stream")
+        .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+    val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+    return try {
+        manager.enqueue(request)
+    } catch (_: Exception) {
+        null
+    }
+}
+
 private fun submitMessage(
     draft: String,
     messages: List<ChatMessage>,
@@ -1230,12 +1408,17 @@ private fun submitMessage(
     onSending: (Boolean) -> Unit,
     onError: (String?) -> Unit,
     scope: kotlinx.coroutines.CoroutineScope,
+    context: Context? = null,
+    attachments: List<ChatAttachment> = emptyList(),
     onAssistantText: (String) -> Unit = {}
 ) {
     val text = draft.trim()
-    if (text.isEmpty() || isSending) return
+    if ((text.isEmpty() && attachments.isEmpty()) || isSending) return
 
-    val updated = messages + ChatMessage("user", text)
+    val attachmentLabel = if (attachments.isEmpty()) "" else
+        "\n[مرفقات: " + attachments.joinToString { "${it.name} (${it.mimeType})" } + "]"
+
+    val updated = messages + ChatMessage("user", text.ifBlank { "راجع المرفقات وأجب عليها." } + attachmentLabel)
     onMessages(updated)
     onDraft("")
     onError(null)
@@ -1247,7 +1430,9 @@ private fun submitMessage(
     onSending(true)
     scope.launch {
         try {
-            val reply = withContext(Dispatchers.IO) { requestAssistantReply(updated, settings) }
+            val reply = withContext(Dispatchers.IO) {
+                requestAssistantReply(updated, settings, context, attachments)
+            }
             onMessages(updated + ChatMessage("assistant", reply))
             onAssistantText(reply)
         } catch (exception: IOException) {
@@ -1260,13 +1445,40 @@ private fun submitMessage(
     }
 }
 
-private fun requestAssistantReply(messages: List<ChatMessage>, settings: ChatSettings): String {
+private fun requestAssistantReply(
+    messages: List<ChatMessage>,
+    settings: ChatSettings,
+    context: Context? = null,
+    attachments: List<ChatAttachment> = emptyList()
+): String {
     val endpoint = URL("${settings.endpoint}/chat/completions")
     val payload = JSONObject()
         .put("model", settings.model)
         .put("messages", JSONArray().apply {
-            messages.forEach { message ->
-                put(JSONObject().put("role", message.role).put("content", message.text))
+            messages.forEachIndexed { index, message ->
+                if (index == messages.lastIndex && message.role == "user" && attachments.isNotEmpty()) {
+                    val content = JSONArray()
+                    content.put(JSONObject()
+                        .put("type", "text")
+                        .put("text", message.text))
+                    attachments.forEach { attachment ->
+                        if (attachment.mimeType.startsWith("image/") && context != null) {
+                            val dataUrl = encodeImageDataUrl(context, attachment)
+                            if (dataUrl != null) {
+                                content.put(JSONObject()
+                                    .put("type", "image_url")
+                                    .put("image_url", JSONObject().put("url", dataUrl)))
+                            }
+                        } else if (attachment.mimeType.startsWith("video/")) {
+                            content.put(JSONObject()
+                                .put("type", "text")
+                                .put("text", "مرفق فيديو: ${attachment.name}"))
+                        }
+                    }
+                    put(JSONObject().put("role", message.role).put("content", content))
+                } else {
+                    put(JSONObject().put("role", message.role).put("content", message.text))
+                }
             }
         })
 
