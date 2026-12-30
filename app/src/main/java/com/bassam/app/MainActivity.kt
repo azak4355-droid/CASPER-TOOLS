@@ -104,6 +104,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
@@ -197,8 +198,7 @@ private fun BassamApp(
     loadMessages: () -> List<ChatMessage>,
     saveMessages: (List<ChatMessage>) -> Unit,
     loadModelName: () -> String,
-    saveModelName: (String) -> Unit,
-    loadTheme: () -> ThemeChoice,
+    saveModelName: (String) -> Unit,    loadTheme: () -> ThemeChoice,
     saveTheme: (ThemeChoice) -> Unit,
     loadSettings: () -> ChatSettings,
     saveSettings: (ChatSettings) -> Unit
@@ -338,6 +338,13 @@ private fun ChatScreen(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         val picked = uris.mapNotNull { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // Keep the temporary picker grant for this session.
+            }
             val mime = context.contentResolver.getType(uri) ?: "*/*"
             if (!mime.startsWith("image/") && !mime.startsWith("video/")) null
             else ChatAttachment(
@@ -397,8 +404,7 @@ private fun ChatScreen(
                                 DrawerAction.ShareText -> shareConversation(context, messages)
                                 DrawerAction.ShareFile -> shareFilePicker.launch(arrayOf("*/*"))
                                 DrawerAction.Media -> {
-                                    val permissions = if (Build.VERSION.SDK_INT >= 33)
-                                        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
+                                    val permissions = if (Build.VERSION.SDK_INT >= 33)                                        arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
                                     else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
                                     val allGranted = permissions.all {
                                         context.checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
@@ -597,8 +603,7 @@ private fun ChatScreen(
                     Text("مرفق")
                 }
                 Spacer(Modifier.width(4.dp))
-                OutlinedTextField(
-                    value = draft,
+                OutlinedTextField(                    value = draft,
                     onValueChange = { draft = it },
                     modifier = Modifier.weight(1f),
                     placeholder = { Text("اكتب رسالتك...") },
@@ -606,7 +611,7 @@ private fun ChatScreen(
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = {
-                        submitMessage(
+                        val accepted = submitMessage(
                             draft, messages, settings, isSending,
                             onDraft = { draft = it },
                             onMessages = { messages = it; saveMessages(it) },
@@ -616,13 +621,13 @@ private fun ChatScreen(
                             context = context,
                             attachments = attachments
                         )
-                        attachments = emptyList()
+                        if (accepted) attachments = emptyList()
                     })
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        submitMessage(
+                        val accepted = submitMessage(
                             draft, messages, settings, isSending,
                             onDraft = { draft = it },
                             onMessages = { messages = it; saveMessages(it) },
@@ -632,9 +637,9 @@ private fun ChatScreen(
                             context = context,
                             attachments = attachments
                         )
-                        attachments = emptyList()
+                        if (accepted) attachments = emptyList()
                     },
-                    enabled = draft.isNotBlank() && !isSending,
+                    enabled = (draft.isNotBlank() || attachments.isNotEmpty()) && !isSending,
                     modifier = Modifier.height(54.dp),
                     shape = RoundedCornerShape(16.dp)
                 ) {
@@ -797,8 +802,7 @@ private fun AttachmentChip(
             modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = if (attachment.mimeType.startsWith("video/")) "فيديو · " else "صورة · ",
+            Text(                text = if (attachment.mimeType.startsWith("video/")) "فيديو · " else "صورة · ",
                 color = Color(0xFFAFBBD0),
                 fontSize = 11.sp
             )
@@ -997,8 +1001,7 @@ private fun PetWorldScreen(
                         PetMood.Excited -> Color(0xFFFFB36B)
                         PetMood.Sleepy -> Color(0xFFAFBBD0)
                         PetMood.Curious -> themeChoice.accent
-                    },
-                    radius = 7.dp.toPx(),
+                    },                    radius = 7.dp.toPx(),
                     center = Offset(cx, bodyY + 56.dp.toPx())
                 )
 
@@ -1197,8 +1200,7 @@ private fun AppTile(
                 ) {
                     Text(app.name.take(1), color = Color.White, fontSize = 20.sp)
                 }
-            }
-            Spacer(Modifier.height(8.dp))
+            }            Spacer(Modifier.height(8.dp))
             Text(
                 text = app.name,
                 color = Color.White,
@@ -1364,8 +1366,18 @@ private fun shareFile(context: Context, uri: Uri) {
 private fun encodeImageDataUrl(context: Context, attachment: ChatAttachment): String? {
     return try {
         context.contentResolver.openInputStream(attachment.uri)?.use { stream ->
-            val bytes = stream.readBytes().take(8 * 1024 * 1024).toByteArray()
-            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val limit = 8 * 1024 * 1024
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                if (total + count > limit) return null
+                output.write(buffer, 0, count)
+                total += count
+            }
+            val encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
             "data:${attachment.mimeType};base64,$encoded"
         }
     } catch (_: Exception) {
@@ -1398,7 +1410,6 @@ private fun downloadModel(context: Context, modelUrl: String): Long? {
         null
     }
 }
-
 private fun submitMessage(
     draft: String,
     messages: List<ChatMessage>,
@@ -1412,9 +1423,14 @@ private fun submitMessage(
     context: Context? = null,
     attachments: List<ChatAttachment> = emptyList(),
     onAssistantText: (String) -> Unit = {}
-) {
+): Boolean {
     val text = draft.trim()
-    if ((text.isEmpty() && attachments.isEmpty()) || isSending) return
+    if ((text.isEmpty() && attachments.isEmpty()) || isSending) return false
+
+    if (settings.endpoint.isBlank() || settings.model.isBlank()) {
+        onError("للاتصال بالمساعد، افتح الإعدادات وأدخل رابط الخادم واسم النموذج. احتفظنا بالمرفقات؛ أعد الإرسال بعد ضبط الاتصال.")
+        return false
+    }
 
     val attachmentLabel = if (attachments.isEmpty()) "" else
         "\n[مرفقات: " + attachments.joinToString { "${it.name} (${it.mimeType})" } + "]"
@@ -1423,11 +1439,6 @@ private fun submitMessage(
     onMessages(updated)
     onDraft("")
     onError(null)
-    if (settings.endpoint.isBlank() || settings.model.isBlank()) {
-        onError("للاتصال بالمساعد، افتح الإعدادات وأدخل رابط الخادم واسم النموذج.")
-        return
-    }
-
     onSending(true)
     scope.launch {
         try {
@@ -1444,6 +1455,7 @@ private fun submitMessage(
             onSending(false)
         }
     }
+    return true
 }
 
 private fun requestAssistantReply(
@@ -1497,7 +1509,14 @@ private fun requestAssistantReply(
 
         val status = connection.responseCode
         if (status !in 200..299) {
-            throw IOException("أعاد الخادم رمز HTTP $status.")
+            val details = connection.errorStream
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText().take(400) }
+                .orEmpty()
+            throw IOException(
+                if (details.isBlank()) "أعاد الخادم رمز HTTP $status."
+                else "أعاد الخادم HTTP $status: $details"
+            )
         }
 
         val response = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
