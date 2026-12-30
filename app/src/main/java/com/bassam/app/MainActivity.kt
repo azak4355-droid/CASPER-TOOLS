@@ -104,6 +104,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.IOException
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URI
 import java.net.URISyntaxException
@@ -338,6 +339,13 @@ private fun ChatScreen(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         val picked = uris.mapNotNull { uri ->
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    uri, Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            } catch (_: Exception) {
+                // Some document providers do not offer persistable grants.
+            }
             val mime = context.contentResolver.getType(uri) ?: "*/*"
             if (!mime.startsWith("image/") && !mime.startsWith("video/")) null
             else ChatAttachment(
@@ -606,7 +614,7 @@ private fun ChatScreen(
                     maxLines = 4,
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                     keyboardActions = KeyboardActions(onSend = {
-                        submitMessage(
+                        val accepted = submitMessage(
                             draft, messages, settings, isSending,
                             onDraft = { draft = it },
                             onMessages = { messages = it; saveMessages(it) },
@@ -616,13 +624,13 @@ private fun ChatScreen(
                             context = context,
                             attachments = attachments
                         )
-                        attachments = emptyList()
+                        if (accepted) attachments = emptyList()
                     })
                 )
                 Spacer(Modifier.width(8.dp))
                 Button(
                     onClick = {
-                        submitMessage(
+                        val accepted = submitMessage(
                             draft, messages, settings, isSending,
                             onDraft = { draft = it },
                             onMessages = { messages = it; saveMessages(it) },
@@ -632,9 +640,9 @@ private fun ChatScreen(
                             context = context,
                             attachments = attachments
                         )
-                        attachments = emptyList()
+                        if (accepted) attachments = emptyList()
                     },
-                    enabled = draft.isNotBlank() && !isSending,
+                    enabled = (draft.isNotBlank() || attachments.isNotEmpty()) && !isSending,
                     modifier = Modifier.height(54.dp),
                     shape = RoundedCornerShape(16.dp)
                 ) {
@@ -1364,8 +1372,18 @@ private fun shareFile(context: Context, uri: Uri) {
 private fun encodeImageDataUrl(context: Context, attachment: ChatAttachment): String? {
     return try {
         context.contentResolver.openInputStream(attachment.uri)?.use { stream ->
-            val bytes = stream.readBytes().take(8 * 1024 * 1024).toByteArray()
-            val encoded = Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val limit = 8 * 1024 * 1024
+            val output = ByteArrayOutputStream()
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (true) {
+                val count = stream.read(buffer)
+                if (count < 0) break
+                if (total + count > limit) return null
+                output.write(buffer, 0, count)
+                total += count
+            }
+            val encoded = Base64.encodeToString(output.toByteArray(), Base64.NO_WRAP)
             "data:${attachment.mimeType};base64,$encoded"
         }
     } catch (_: Exception) {
@@ -1412,9 +1430,13 @@ private fun submitMessage(
     context: Context? = null,
     attachments: List<ChatAttachment> = emptyList(),
     onAssistantText: (String) -> Unit = {}
-) {
+): Boolean {
     val text = draft.trim()
-    if ((text.isEmpty() && attachments.isEmpty()) || isSending) return
+    if ((text.isEmpty() && attachments.isEmpty()) || isSending) return false
+    if (settings.endpoint.isBlank() || settings.model.isBlank()) {
+        onError("للاتصال بالمساعد، افتح الإعدادات وأدخل رابط الخادم واسم النموذج. احتفظنا بالمرفقات؛ أعد الإرسال بعد ضبط الاتصال.")
+        return false
+    }
 
     val attachmentLabel = if (attachments.isEmpty()) "" else
         "\n[مرفقات: " + attachments.joinToString { "${it.name} (${it.mimeType})" } + "]"
@@ -1423,11 +1445,6 @@ private fun submitMessage(
     onMessages(updated)
     onDraft("")
     onError(null)
-    if (settings.endpoint.isBlank() || settings.model.isBlank()) {
-        onError("للاتصال بالمساعد، افتح الإعدادات وأدخل رابط الخادم واسم النموذج.")
-        return
-    }
-
     onSending(true)
     scope.launch {
         try {
@@ -1444,6 +1461,7 @@ private fun submitMessage(
             onSending(false)
         }
     }
+    return true
 }
 
 private fun requestAssistantReply(
@@ -1497,7 +1515,14 @@ private fun requestAssistantReply(
 
         val status = connection.responseCode
         if (status !in 200..299) {
-            throw IOException("أعاد الخادم رمز HTTP $status.")
+            val details = connection.errorStream
+                ?.bufferedReader(Charsets.UTF_8)
+                ?.use { it.readText().take(400) }
+                .orEmpty()
+            throw IOException(
+                if (details.isBlank()) "أعاد الخادم رمز HTTP $status."
+                else "أعاد الخادم HTTP $status: $details"
+            )
         }
 
         val response = connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }

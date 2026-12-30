@@ -17,7 +17,7 @@ Phone pairing, email sign-in, app updates, multi-user messaging, and shared work
 
 ## Build and run
 
-Open this repository in a recent Android Studio version, allow Gradle sync, then run the `app` configuration on an Android 7.0+ device or emulator. The app uses `com.bassam.app` as its package name.
+Open this repository in a recent Android Studio version, allow Gradle sync, then run the `app` configuration on an Android 7.0+ device or emulator. The app uses `com.bassam.app` as its package name. From a terminal, run `./gradlew assembleDebug` for a debug build or `./gradlew assembleRelease` for an unsigned release build. GitHub Actions builds both variants and uploads them as workflow artifacts (`bassam-ai-debug-apk` and `bassam-ai-release-apk`). The release artifact is unsigned unless a signing configuration is supplied separately.
 
 ## Connect an AI model
 
